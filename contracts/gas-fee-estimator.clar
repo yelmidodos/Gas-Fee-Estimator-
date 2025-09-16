@@ -6,6 +6,7 @@
 
 (define-data-var total-operations uint u0)
 (define-data-var gas-multiplier uint u100)
+(define-data-var history-index uint u0)
 
 (define-map operation-costs
   { operation: (string-ascii 50) }
@@ -20,6 +21,16 @@
 (define-map optimization-tips
   { operation: (string-ascii 50) }
   { tip: (string-ascii 200), gas-savings: uint }
+)
+
+(define-map gas-price-history
+  { timestamp: uint }
+  { average-cost: uint, network-load: uint, price-trend: (string-ascii 20) }
+)
+
+(define-map operation-forecasts
+  { operation: (string-ascii 50), forecast-type: (string-ascii 20) }
+  { predicted-cost: uint, confidence: uint, optimal-time: uint }
 )
 
 (define-private (init-operation-costs)
@@ -537,6 +548,243 @@
     ),
     optimization-tips-available: u10
   })
+)
+
+(define-public (record-gas-snapshot (average-cost uint) (network-load uint))
+  (let 
+    (
+      (current-time (var-get history-index))
+      (trend (calculate-price-trend average-cost))
+    )
+    (begin
+      (map-set gas-price-history 
+        { timestamp: current-time }
+        { average-cost: average-cost, network-load: network-load, price-trend: trend }
+      )
+      (var-set history-index (+ current-time u1))
+      (generate-forecasts-batch)
+      (ok { timestamp: current-time, trend: trend })
+    )
+  )
+)
+
+(define-private (calculate-price-trend (current-cost uint))
+  (let 
+    (
+      (prev-index (if (> (var-get history-index) u0) (- (var-get history-index) u1) u0))
+      (prev-data (map-get? gas-price-history { timestamp: prev-index }))
+    )
+    (match prev-data
+      data
+      (let ((prev-cost (get average-cost data)))
+        (if (> current-cost (+ prev-cost (/ prev-cost u10))) "rising"
+          (if (< current-cost (- prev-cost (/ prev-cost u10))) "falling" "stable")
+        )
+      )
+      "stable"
+    )
+  )
+)
+
+(define-private (generate-forecasts-batch)
+  (begin
+    (create-forecast-for "transfer")
+    (create-forecast-for "contract-call") 
+    (create-forecast-for "mint-nft")
+    (create-forecast-for "staking")
+    (create-forecast-for "token-swap")
+    true
+  )
+)
+
+(define-private (create-forecast-for (operation (string-ascii 50)))
+  (let 
+    (
+      (base-cost-result (get-operation-cost operation u5))
+      (simple-avg (get-basic-average))
+      (network-factor (get-basic-network-factor))
+    )
+    (match base-cost-result
+      base-cost
+      (let 
+        (
+          (predicted-cost (/ (* base-cost (+ simple-avg network-factor)) u100))
+          (confidence (get-basic-confidence))
+          (optimal-time (+ (var-get history-index) u3))
+        )
+        (begin
+          (map-set operation-forecasts
+            { operation: operation, forecast-type: "next-hour" }
+            { predicted-cost: predicted-cost, confidence: confidence, optimal-time: optimal-time }
+          )
+          true
+        )
+      )
+      error false
+    )
+  )
+)
+
+(define-private (get-basic-average)
+  (let 
+    (
+      (current-index (var-get history-index))
+      (recent-data (if (> current-index u0)
+        (map-get? gas-price-history { timestamp: (- current-index u1) })
+        none
+      ))
+    )
+    (match recent-data
+      data (get average-cost data)
+      u100
+    )
+  )
+)
+
+(define-private (get-basic-network-factor)
+  (let 
+    (
+      (current-index (var-get history-index))
+      (recent-data (if (> current-index u0)
+        (map-get? gas-price-history { timestamp: (- current-index u1) })
+        none
+      ))
+    )
+    (match recent-data
+      data (get network-load data)
+      u50
+    )
+  )
+)
+
+(define-private (get-basic-confidence)
+  (let ((history-count (var-get history-index)))
+    (if (> history-count u10) u85
+      (if (> history-count u5) u70 u60)
+    )
+  )
+)
+
+
+
+(define-read-only (get-gas-forecast (operation (string-ascii 50)) (forecast-type (string-ascii 20)))
+  (map-get? operation-forecasts { operation: operation, forecast-type: forecast-type })
+)
+
+(define-read-only (get-historical-gas-data (timestamp uint))
+  (map-get? gas-price-history { timestamp: timestamp })
+)
+
+(define-read-only (get-price-prediction (operation (string-ascii 50)) (hours-ahead uint))
+  (let 
+    (
+      (base-forecast (get-gas-forecast operation "next-hour"))
+      (time-factor (+ u100 (* hours-ahead u5)))
+    )
+    (match base-forecast
+      data
+      (let 
+        (
+          (base-prediction (get predicted-cost data))
+          (adjusted-prediction (/ (* base-prediction time-factor) u100))
+          (confidence (max (- (get confidence data) (* hours-ahead u5)) u30))
+        )
+        (ok {
+          operation: operation,
+          hours-ahead: hours-ahead,
+          predicted-cost: adjusted-prediction,
+          confidence-percent: confidence,
+          recommendation: (if (< adjusted-prediction base-prediction) "execute-later" "execute-soon"),
+          optimal-window: (+ (var-get history-index) u3)
+        })
+      )
+      (err u404)
+    )
+  )
+)
+
+(define-read-only (get-market-analysis)
+  (let 
+    (
+      (current-index (var-get history-index))
+      (recent-trend (get-simple-trend))
+      (avg-cost (get-basic-average))
+      (network-status (get-basic-network-factor))
+    )
+    (ok {
+      total-snapshots: current-index,
+      average-gas-cost: avg-cost,
+      current-network-load: network-status,
+      market-trend: recent-trend,
+      volatility-index: (get-simple-volatility),
+      recommended-strategy: (if (< network-status u40) "execute-now" 
+                              (if (> network-status u80) "wait" "monitor"))
+    })
+  )
+)
+
+(define-private (get-simple-trend)
+  (let 
+    (
+      (current-index (var-get history-index))
+      (recent-data (if (> current-index u1)
+        (map-get? gas-price-history { timestamp: (- current-index u1) })
+        none
+      ))
+    )
+    (match recent-data
+      data (get price-trend data)
+      "neutral"
+    )
+  )
+)
+
+(define-private (get-simple-volatility)
+  (let ((history-count (var-get history-index)))
+    (if (> history-count u20) u80
+      (if (> history-count u10) u60
+        (if (> history-count u5) u40 u20)
+      )
+    )
+  )
+)
+
+(define-read-only (get-execution-recommendation (operation (string-ascii 50)) (urgency (string-ascii 20)))
+  (let 
+    (
+      (forecast (get-gas-forecast operation "next-hour"))
+      (market-data (get-market-analysis))
+    )
+    (if (and (is-some forecast) (is-ok market-data))
+      (let 
+        (
+          (forecast-data (unwrap-panic forecast))
+          (market-info (unwrap-panic market-data))
+          (predicted-cost (get predicted-cost forecast-data))
+          (confidence (get confidence forecast-data))
+          (network-load (get current-network-load market-info))
+          (trend (get market-trend market-info))
+          (action (if (is-eq urgency "urgent") "execute-now"
+                    (if (and (< network-load u30) (is-eq trend "bearish")) "execute-now"
+                      (if (and (> network-load u70) (is-eq trend "bullish")) "wait-2-hours"
+                        "execute-within-hour"))))
+          (reason (if (< network-load u30) "Low network activity detected"
+                    (if (> network-load u70) "High congestion - consider waiting"
+                      (if (is-eq trend "bearish") "Costs trending downward"
+                        "Standard market conditions"))))
+        )
+        (ok {
+          operation: operation,
+          urgency: urgency,
+          recommended-action: action,
+          cost-estimate: predicted-cost,
+          confidence-level: confidence,
+          reasoning: reason
+        })
+      )
+      ERR_INVALID_OPERATION
+    )
+  )
 )
 
 (begin

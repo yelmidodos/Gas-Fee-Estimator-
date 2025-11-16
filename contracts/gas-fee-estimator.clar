@@ -940,6 +940,68 @@
   )
 )
 
+(define-map pricing-tiers
+  { tier: (string-ascii 20) }
+  { multiplier: uint }
+)
+
+(define-map user-tiers
+  { user: principal }
+  { tier: (string-ascii 20) }
+)
+
+(define-private (get-user-multiplier (user principal))
+  (match (map-get? user-tiers { user: user })
+    user-tier
+    (match (map-get? pricing-tiers { tier: (get tier user-tier) })
+      tier-conf (get multiplier tier-conf)
+      (var-get gas-multiplier)
+    )
+    (var-get gas-multiplier)
+  )
+)
+
+(define-public (set-pricing-tier (tier (string-ascii 20)) (multiplier uint))
+  (if (is-eq tx-sender CONTRACT_OWNER)
+    (begin
+      (map-set pricing-tiers { tier: tier } { multiplier: multiplier })
+      (ok multiplier)
+    )
+    ERR_UNAUTHORIZED
+  )
+)
+
+(define-public (assign-user-tier (user principal) (tier (string-ascii 20)))
+  (if (is-eq tx-sender CONTRACT_OWNER)
+    (begin
+      (map-set user-tiers { user: user } { tier: tier })
+      (ok tier)
+    )
+    ERR_UNAUTHORIZED
+  )
+)
+
+(define-read-only (get-user-tier (user principal))
+  (map-get? user-tiers { user: user })
+)
+
+(define-read-only (get-operation-cost-for-user (operation (string-ascii 50)) (complexity uint) (user principal))
+  (match (map-get? operation-costs { operation: operation })
+    operation-data
+    (let
+      (
+        (base-cost (get base-cost operation-data))
+        (complexity-factor (get complexity-factor operation-data))
+        (complexity-cost (* complexity-factor complexity))
+        (user-multiplier (get-user-multiplier user))
+        (final (/ (* user-multiplier (+ base-cost complexity-cost)) u100))
+      )
+      (ok final)
+    )
+    ERR_INVALID_OPERATION
+  )
+)
+
 (begin
   (init-operation-costs)
   (init-optimization-tips)

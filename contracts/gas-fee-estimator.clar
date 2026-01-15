@@ -1006,3 +1006,62 @@
   (init-operation-costs)
   (init-optimization-tips)
 )
+
+(define-map gas-quotes
+  { id: uint }
+  { operation: (string-ascii 50), complexity: uint, network-congestion: uint, estimated-cost: uint, created-by: principal, expires-at: uint, status: (string-ascii 20) }
+)
+
+(define-data-var quote-index uint u0)
+
+(define-public (create-gas-quote (operation (string-ascii 50)) (complexity uint) (network-congestion uint) (ttl uint))
+  (let
+    (
+      (estimation (get-real-time-gas-estimate operation complexity network-congestion))
+    )
+    (match estimation
+      estimate
+      (let
+        (
+          (id (+ (var-get quote-index) u1))
+          (expires (+ (var-get history-index) ttl))
+          (total (get total-estimated-cost estimate))
+        )
+        (begin
+          (map-set gas-quotes { id: id } { operation: operation, complexity: complexity, network-congestion: network-congestion, estimated-cost: total, created-by: tx-sender, expires-at: expires, status: "active" })
+          (var-set quote-index id)
+          (ok { id: id, estimated-cost: total, expires-at: expires })
+        )
+      )
+      error (err error)
+    )
+  )
+)
+
+(define-read-only (get-gas-quote (id uint))
+  (map-get? gas-quotes { id: id })
+)
+
+(define-read-only (is-gas-quote-active (id uint))
+  (match (map-get? gas-quotes { id: id })
+    quote (and (is-eq (get status quote) "active") (> (get expires-at quote) (var-get history-index)))
+    false
+  )
+)
+
+(define-public (cancel-gas-quote (id uint))
+  (match (map-get? gas-quotes { id: id })
+    quote
+    (if (is-eq (get created-by quote) tx-sender)
+      (begin
+        (map-set gas-quotes
+          { id: id }
+          { operation: (get operation quote), complexity: (get complexity quote), network-congestion: (get network-congestion quote), estimated-cost: (get estimated-cost quote), created-by: (get created-by quote), expires-at: (get expires-at quote), status: "cancelled" }
+        )
+        (ok id)
+      )
+      ERR_UNAUTHORIZED
+    )
+    ERR_INVALID_OPERATION
+  )
+)

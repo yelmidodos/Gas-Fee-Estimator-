@@ -101,6 +101,36 @@
   )
 )
 
+(define-map personal-operations
+  { user: principal, operation: (string-ascii 50) }
+  { base-cost: uint, complexity-factor: uint }
+)
+
+(define-public (register-personal-operation (operation (string-ascii 50)) (base-cost uint) (complexity-factor uint))
+  (begin
+    (map-set personal-operations
+      { user: tx-sender, operation: operation }
+      { base-cost: base-cost, complexity-factor: complexity-factor }
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-personal-operation-cost (user principal) (operation (string-ascii 50)) (complexity uint))
+  (match (map-get? personal-operations { user: user, operation: operation })
+    op-data
+    (let
+      (
+        (base (get base-cost op-data))
+        (factor (get complexity-factor op-data))
+        (total (+ base (* factor complexity)))
+      )
+      (ok total)
+    )
+    (err u404)
+  )
+)
+
 (define-read-only (estimate-batch-cost (operation (string-ascii 50)) (batch-size uint) (avg-complexity uint))
   (match (get-operation-cost operation avg-complexity)
     single-cost 
